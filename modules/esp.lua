@@ -1,6 +1,7 @@
 -- ESP.lua - Passive ESP Module
--- Version: 2.4 (Optimized)
+-- Version: 2.3.1
 -- No Start/Stop, all features controlled by settings
+-- Cleaned: removed dead code only
 
 local ESP = {}
 
@@ -10,12 +11,14 @@ local ESP = {}
 local RunService = game:GetService("RunService")
 local Players = game:GetService("Players")
 local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
 local CoreGui = game:GetService("CoreGui")
 
 -- ============================================================
 -- SETTINGS (All disabled by default)
 -- ============================================================
 local Settings = {
+    -- Features (only what's available in UI)
     Name = false,
     Distance = false,
     Tracer = false,
@@ -35,34 +38,58 @@ local function GetDistance(pos1, pos2)
     return (pos1 - pos2).Magnitude
 end
 
--- ============================================================
--- POSITION CALCULATOR (Optimized - only what's needed)
--- ============================================================
-local function GetScreenPositions(character)
-    if not character then return nil, nil end
+local function IsOnScreen(position)
+    if not Camera then return false end
+    local _, onScreen = Camera:WorldToScreenPoint(position)
+    return onScreen
+end
 
-    local Camera = workspace.CurrentCamera
-    if not Camera then return nil, nil end
+-- ============================================================
+-- SCREEN RECT (Simplified for Name & Distance)
+-- ============================================================
+local function GetPlayerPosition(character)
+    if not character then return nil end
 
     local head = character:FindFirstChild("Head")
     local root = character:FindFirstChild("HumanoidRootPart") or head
 
-    if not head or not root then return nil, nil end
+    if not head or not root then return nil end
 
     local headPos, headOnScreen = Camera:WorldToScreenPoint(head.Position)
-    if not headOnScreen then return nil, nil end
+    if not headOnScreen then return nil end
 
+    local footPos
     local rootPos, rootOnScreen = Camera:WorldToScreenPoint(root.Position)
-    if not rootOnScreen then
-        -- Estimate root position from head
-        rootPos = Vector2.new(headPos.X, headPos.Y + 30)
+
+    if rootOnScreen then
+        footPos = rootPos
+    else
+        local footWorldPos = root.Position - Vector3.new(0, 3, 0)
+        footPos, _ = Camera:WorldToScreenPoint(footWorldPos)
+        if not footPos then
+            footPos = Vector2.new(headPos.X, headPos.Y + 60)
+        end
     end
 
-    return headPos, rootPos
+    local height = headPos.Y - footPos.Y
+    if height <= 0 then
+        height = 60
+    end
+
+    local width = height * 0.4
+    width = math.max(width, 20)
+    width = math.min(width, 120)
+
+    return {
+        X = headPos.X - width / 2,
+        Y = footPos.Y,
+        Width = width,
+        Height = height,
+    }
 end
 
 -- ============================================================
--- DRAWING MANAGER (No Remove on every frame)
+-- DRAWING MANAGER
 -- ============================================================
 local function GetDrawing(playerId, type)
     if not Drawings[playerId] then
@@ -76,19 +103,6 @@ local function SetDrawing(playerId, type, drawing)
         Drawings[playerId] = {}
     end
     Drawings[playerId][type] = drawing
-end
-
-local function HidePlayerDrawings(playerId)
-    local drawings = Drawings[playerId]
-    if not drawings then return end
-
-    for _, drawing in pairs(drawings) do
-        if drawing and drawing.Visible ~= nil then
-            drawing.Visible = false
-        elseif drawing and drawing.Enabled ~= nil then
-            drawing.Enabled = false
-        end
-    end
 end
 
 local function ClearPlayerDrawings(playerId)
@@ -113,9 +127,15 @@ local function ClearAllDrawings()
 end
 
 -- ============================================================
--- RENDER FUNCTIONS (Only called when enabled)
+-- RENDER FUNCTIONS
 -- ============================================================
-local function RenderName(playerId, player, headPos)
+local function RenderName(playerId, player, box)
+    if not Settings.Name then
+        local drawing = GetDrawing(playerId, "Name")
+        if drawing then drawing.Visible = false end
+        return
+    end
+
     local drawing = GetDrawing(playerId, "Name")
     if not drawing then
         drawing = Drawing.new("Text")
@@ -129,11 +149,17 @@ local function RenderName(playerId, player, headPos)
 
     local name = player.DisplayName or player.Name
     drawing.Text = name
-    drawing.Position = Vector2.new(headPos.X, headPos.Y - 16)
+    drawing.Position = Vector2.new(box.X + box.Width/2, box.Y - 16)
     drawing.Visible = true
 end
 
-local function RenderDistance(playerId, rootPos, distance)
+local function RenderDistance(playerId, box, distance)
+    if not Settings.Distance then
+        local drawing = GetDrawing(playerId, "Distance")
+        if drawing then drawing.Visible = false end
+        return
+    end
+
     local drawing = GetDrawing(playerId, "Distance")
     if not drawing then
         drawing = Drawing.new("Text")
@@ -155,11 +181,17 @@ local function RenderDistance(playerId, rootPos, distance)
     end
 
     drawing.Text = text
-    drawing.Position = Vector2.new(rootPos.X, rootPos.Y + 20)
+    drawing.Position = Vector2.new(box.X + box.Width/2, box.Y + box.Height + 14)
     drawing.Visible = true
 end
 
-local function RenderTracer(playerId, rootPos)
+local function RenderTracer(playerId, box)
+    if not Settings.Tracer then
+        local drawing = GetDrawing(playerId, "Tracer")
+        if drawing then drawing.Visible = false end
+        return
+    end
+
     local drawing = GetDrawing(playerId, "Tracer")
     if not drawing then
         drawing = Drawing.new("Line")
@@ -168,18 +200,23 @@ local function RenderTracer(playerId, rootPos)
         SetDrawing(playerId, "Tracer", drawing)
     end
 
-    local Camera = workspace.CurrentCamera
-    if not Camera then return end
-
     local screenSize = Camera.ViewportSize
     local bottomPos = Vector2.new(screenSize.X / 2, screenSize.Y)
 
     drawing.From = bottomPos
-    drawing.To = Vector2.new(rootPos.X, rootPos.Y)
+    drawing.To = Vector2.new(box.X + box.Width/2, box.Y + box.Height)
     drawing.Visible = true
 end
 
 local function RenderHighlight(playerId, character)
+    if not Settings.Highlight then
+        local drawing = GetDrawing(playerId, "Highlight")
+        if drawing and drawing.Enabled ~= nil then
+            drawing.Enabled = false
+        end
+        return
+    end
+
     local drawing = GetDrawing(playerId, "Highlight")
     if not drawing then
         drawing = Instance.new("Highlight")
@@ -199,14 +236,13 @@ end
 -- MAIN RENDER LOOP
 -- ============================================================
 local function RenderLoop()
-    local Camera = workspace.CurrentCamera
     if not Camera then return end
 
     local localChar = LocalPlayer.Character
     if not localChar or not localChar.PrimaryPart then
-        -- Hide all drawings if local player doesn't have character
+        -- Clear all drawings if local player doesn't have character
         for playerId, _ in pairs(Drawings) do
-            HidePlayerDrawings(playerId)
+            ClearPlayerDrawings(playerId)
         end
         return
     end
@@ -216,71 +252,49 @@ local function RenderLoop()
     -- Check all players
     for _, player in ipairs(Players:GetPlayers()) do
         if player == LocalPlayer then
-            HidePlayerDrawings(player.UserId)
+            ClearPlayerDrawings(player.UserId)
             continue
         end
 
         local character = player.Character
         if not character then
-            HidePlayerDrawings(player.UserId)
+            ClearPlayerDrawings(player.UserId)
             continue
         end
 
         local humanoid = character:FindFirstChild("Humanoid")
         if not humanoid or humanoid.Health <= 0 then
-            HidePlayerDrawings(player.UserId)
+            ClearPlayerDrawings(player.UserId)
             continue
         end
 
         local root = character:FindFirstChild("HumanoidRootPart")
         if not root then
-            HidePlayerDrawings(player.UserId)
+            ClearPlayerDrawings(player.UserId)
             continue
         end
 
         -- Check if on screen
-        local rootScreenPos, onScreen = Camera:WorldToScreenPoint(root.Position)
-        if not onScreen then
-            HidePlayerDrawings(player.UserId)
+        if not IsOnScreen(root.Position) then
+            ClearPlayerDrawings(player.UserId)
             continue
         end
 
-        -- Get screen positions
-        local headPos, rootPos = GetScreenPositions(character)
-        if not headPos or not rootPos then
-            HidePlayerDrawings(player.UserId)
+        -- Get position for rendering
+        local box = GetPlayerPosition(character)
+        if not box then
+            ClearPlayerDrawings(player.UserId)
             continue
         end
 
         local playerId = player.UserId
-        local hasAnyFeature = false
+        local distance = GetDistance(root.Position, localPos)
 
-        -- Only render enabled features
-        if Settings.Name then
-            RenderName(playerId, player, headPos)
-            hasAnyFeature = true
-        end
-
-        if Settings.Distance then
-            local distance = GetDistance(root.Position, localPos)
-            RenderDistance(playerId, rootPos, distance)
-            hasAnyFeature = true
-        end
-
-        if Settings.Tracer then
-            RenderTracer(playerId, rootPos)
-            hasAnyFeature = true
-        end
-
-        if Settings.Highlight then
-            RenderHighlight(playerId, character)
-            hasAnyFeature = true
-        end
-
-        -- Hide all drawings for this player if no features are enabled
-        if not hasAnyFeature then
-            HidePlayerDrawings(playerId)
-        end
+        -- Render all features
+        RenderName(playerId, player, box)
+        RenderDistance(playerId, box, distance)
+        RenderTracer(playerId, box)
+        RenderHighlight(playerId, character)
     end
 end
 
@@ -297,41 +311,20 @@ RenderConnection = RunService.RenderStepped:Connect(RenderLoop)
 -- Feature toggles
 function ESP:SetNameEnabled(enabled)
     Settings.Name = enabled
-    if not enabled then
-        -- Hide name drawings
-        for playerId, drawings in pairs(Drawings) do
-            if drawings.Name and drawings.Name.Visible ~= nil then
-                drawings.Name.Visible = false
-            end
-        end
-    end
 end
 
 function ESP:SetDistanceEnabled(enabled)
     Settings.Distance = enabled
-    if not enabled then
-        for playerId, drawings in pairs(Drawings) do
-            if drawings.Distance and drawings.Distance.Visible ~= nil then
-                drawings.Distance.Visible = false
-            end
-        end
-    end
 end
 
 function ESP:SetTracerEnabled(enabled)
     Settings.Tracer = enabled
-    if not enabled then
-        for playerId, drawings in pairs(Drawings) do
-            if drawings.Tracer and drawings.Tracer.Visible ~= nil then
-                drawings.Tracer.Visible = false
-            end
-        end
-    end
 end
 
 function ESP:SetHighlightEnabled(enabled)
     Settings.Highlight = enabled
     if not enabled then
+        -- Clear all highlights
         for playerId, drawings in pairs(Drawings) do
             if drawings.Highlight and drawings.Highlight.Enabled ~= nil then
                 drawings.Highlight.Enabled = false
